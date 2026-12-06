@@ -15,6 +15,7 @@ services:
     volumes:
       - ${HOME}/.hai/models/llm/gguf:/models
       - ${HOME}/.hai/cache/llamacpp:/cache
+      - ./templates:/templates:ro
     environment:
       - MODEL_PATH=/models
     deploy:
@@ -28,8 +29,71 @@ services:
     # The command is now static to enable multi-model router mode.
     # It discovers all models in the /models directory on startup.
     # Models are loaded/unloaded on-demand via API requests.
-    command: --host 0.0.0.0 --port 8080 -m /models/${LOCALAI_MODEL:-Meta-Llama-3.1-8B-Instruct-Q8_0.gguf} --n-gpu-layers 99 --flash-attn auto --temp 0.6 --top-p 0.95 --batch-size 512 --ubatch-size 128
+    command: >
+      --host 0.0.0.0 --port 8080 
+      -m /models/${LOCALAI_MODEL:-Qwen3.8-27B-UD-Q4_K_XL.gguf} 
+      --alias qwen3.8-27b 
+      --n-gpu-layers 99 
+      --flash-attn on 
+      --ctx-size 199889
+      --batch-size 8192 
+      --ubatch-size 1024 
+      --cache-type-k q8_0
+      --cache-type-v q8_0
+      --temp 0.6 
+      --top-p 0.95 
+      --top-k 20
+      --min-p 0.0 
+      --jinja 
+      --chat-template-file /templates/qwen3.8-agent.jinja
+      --spec-type draft-mtp
+      --spec-draft-n-max 3
+      --parallel 1
+
     # useful commands: --n-cpu-moe 22 --ctx-size 49151
+    # Context sizes: Qwen 3.8 27b at 131072 previously, 262144 for max
+
+  # NInfer - from-scratch CUDA engine for Qwen3.8 (NVFP4 .ninfer artifacts)
+  # llamacpp alternative on the 5090: ~4x faster prefill, MTP3 speculative decode,
+  # OpenAI Responses + Chat Completions + Anthropic Messages APIs.
+  # No public image: build once with `docker build --tag ninfer:local` (see docs/SETUP.md).
+  # GPU-exclusive with llamacpp: stop one before starting the other.
+  ninfer:
+    image: ninfer:local
+    container_name: hai-ninfer
+    restart: unless-stopped
+    profiles:
+      - ninfer
+    ports:
+      - "3422:8080"
+    volumes:
+      - ${HOME}/.hai/models/llm/ninfer:/models:ro
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: cdi
+              capabilities: [gpu]
+              device_ids:
+                - nvidia.com/gpu=all
+    # RTX 5090 server profile: 240k context, FP8 KV, MTP3 speculative decode
+    # with the optimized proposal head, 16 GiB pinned host budget for
+    # KV/state spill (--host-context-mib). Vision/media disabled: the vision
+    # tower + 2 GiB media budget pushed the 32 GB 5090 past its VRAM limit.
+    # --model-id: own alias so codex gets a separate catalog entry without the
+    # apply_patch custom tool (ninfer rejects `type: "custom"` tools).
+    command: >
+      ninfer-serve /models/${NINFER_MODEL:-Qwen3_8_27b_nvfp4.ninfer}
+      --model-id qwen3.8-27b-ninfer
+      --host 0.0.0.0
+      --max-context 240000
+      --kv-capacity 240000
+      --max-concurrency 2
+      --kv-dtype fp8
+      --host-context-mib 16384
+      --spec mtp --draft-tokens 3
+      --lm-head-draft
+      --preserve-thinking
 
   # vLLM - Advanced inference engine with OpenAI-compatible API (HuggingFace models)
   vllm:
@@ -68,7 +132,8 @@ services:
       - ${HOME}/.hai/data/open-webui:/app/backend/data
     environment:
       - PORT=3430
-      - OPENAI_API_BASE_URL=http://llamacpp:8080/v1
+      # Use ninfer instead: OPENAI_API_BASE_URL=http://ninfer:8080/v1
+      - OPENAI_API_BASE_URL=${OPENAI_API_BASE_URL:-http://llamacpp:8080/v1}
       - OPENAI_API_KEY=hai-local-not-needed
       - WEBUI_SECRET_KEY=hai-secret-change-me
     depends_on:
