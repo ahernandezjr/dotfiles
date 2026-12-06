@@ -10,32 +10,45 @@ name: dnd-kit
 
 services:
   foundry:
-    image: felddy/foundryvtt:13
+    image: felddy/foundryvtt:14
     container_name: dnd-kit-foundry
     hostname: foundry
     restart: unless-stopped
-    ports:
-      - "30000:30000"
+    # ports:
+      # - "30000:30000"
     volumes:
       - ${HOME}/.dnd-kit/foundry/data:/data
     env_file:
       - .env
     environment:
-      - FOUNDRY_PROXY_PORT=30000
+      - FOUNDRY_PROXY_PORT=443
+      - FOUNDRY_PROXY_SSL=true
     # Optional: use Docker secrets instead of env_file (see felddy/foundryvtt-docker README)
     # secrets:
     #   - source: foundry_config
     #     target: config.json
+  
+  
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    container_name: dnd-kit-tunnel
+    restart: unless-stopped
+    command: tunnel run
+    environment:
+      - TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_KEY}
+    networks:
+      - default
+
 
   # Multi-speaker STT (Parakeet_Multitalk-style). No official image; replace with
   # a build from docker/dnd-kit/Dockerfile or run on host and point UI here.
-  stt:
-    image: alpine:3.19
-    container_name: dnd-kit-stt
-    restart: unless-stopped
-    profiles:
-      - donotstart
-    command: ["sleep", "infinity"]
+  # stt:
+    # image: alpine:3.19
+    # container_name: dnd-kit-stt
+    # restart: unless-stopped
+    # profiles:
+      # - donotstart
+    # command: ["sleep", "infinity"]
     # ports:
     #   - "3450:3450"
     # When implemented: build from Dockerfile or use NeMo/Parakeet image
