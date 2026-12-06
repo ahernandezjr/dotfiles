@@ -63,9 +63,11 @@ in
     };
 
     # Enable Sched-ext extensible CPU scheduler
-    services.scx = lib.mkIf cfg.scx {
+    services.scx-loader = lib.mkIf cfg.scx {
       enable = true;
-      scheduler = "scx_bpfland";
+      config = {
+        default_sched = "scx_bpfland";
+      };
     };
 
     # Global Vulkan / NVIDIA disk shader cache limit (10 GB)
