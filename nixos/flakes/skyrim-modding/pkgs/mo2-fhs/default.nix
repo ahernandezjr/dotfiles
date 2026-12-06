@@ -12,7 +12,7 @@
 let
   mo2Icon = fetchurl {
     url = "https://avatars.githubusercontent.com/u/37225415?s=280&v=4";
-    sha256 = "1r4qvvihgig35rprsvfmfcr7m7yb4w0w5mzz1j1k6dsxzv1s9axv";
+    hash = "sha256-zs+NgVmkujQtfEfRY+eKHAmXueIeUjxCoqsQBTsuijU=";
   };
 
   runnerScript = writeShellScriptBin "mo2-fhs" ''
