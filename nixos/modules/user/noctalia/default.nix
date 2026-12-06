@@ -37,32 +37,6 @@ in
     programs.noctalia = {
       enable = true;
       # Apply build-time patches to Noctalia source files
-      package =
-        inputs.noctalia.packages.${pkgs.stdenv.hostPlatform.system}.default.overrideAttrs
-          (oldAttrs: {
-            postPatch = (oldAttrs.postPatch or "") + ''
-                      # Patch 1: Prevent crash if HotCorners reload is called before config is loaded
-                      substituteInPlace src/shell/hot_corners/hot_corners.cpp \
-                        --replace-warn 'void HotCorners::onConfigReload() {' 'void HotCorners::onConfigReload() { if (m_config == nullptr) return;'
-
-                      # Patch 2: Treat standard numbers and keypad numbers interchangeably for shortcut matching
-                      substituteInPlace src/core/input/key_chord.cpp \
-                        --replace-warn 'bool keyChordMatches(const KeyChord& chord, std::uint32_t sym, std::uint32_t modifiers) noexcept {' \
-                                       'bool keyChordMatches(const KeyChord& chord, std::uint32_t sym, std::uint32_t modifiers) noexcept {
-              // Map standard numbers and KP number keys to each other for shortcuts
-              std::uint32_t targetSym = chord.sym;
-              if (targetSym >= XKB_KEY_1 && targetSym <= XKB_KEY_9 && sym >= XKB_KEY_KP_1 && sym <= XKB_KEY_KP_9) {
-                if ((targetSym - XKB_KEY_1) == (sym - XKB_KEY_KP_1)) {
-                  targetSym = sym;
-                }
-              } else if (targetSym >= XKB_KEY_KP_1 && targetSym <= XKB_KEY_KP_9 && sym >= XKB_KEY_1 && sym <= XKB_KEY_9) {
-                if ((targetSym - XKB_KEY_KP_1) == (sym - XKB_KEY_1)) {
-                  targetSym = sym;
-                }
-              }
-              return targetSym == sym && chord.modifiers == modifiers;'
-            '';
-          });
       settings = {
         accessibility = {
           ui_scale = 1.1;

@@ -15,8 +15,10 @@ in
   };
   config = lib.mkIf cfg.enable {
     home.packages = with pkgs; [
-      stremio-linux-shell
+      # stremio-linux-shell
       pear-desktop
+
+      chiaki-ng
     ];
   };
 }

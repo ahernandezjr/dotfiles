@@ -26,6 +26,7 @@ in
       (ffmpeg-full.override {
           withUnfree = true;
       })
+      freetype
     ];
   };
 }
