@@ -1,24 +1,225 @@
-# Setup: local Qwen agent (llama.cpp + pi + codex)
+# Setup: local AI stack (engines + apps + MCP)
 
-## 1. Model + server
+Three compose files in `docker/localai/`, split by role:
+
+| File | Role | Start with |
+|---|---|---|
+| `docker-compose.yaml` | LLM inference engines (basalt, ninfer) | auto-started by the systemd unit `docker-compose-localai` |
+| `docker-compose.apps.yaml` | web UI + image gen (open-webui, comfyui, n8n) | `docker compose -f docker-compose.apps.yaml up -d` |
+| `docker-compose.mcp.yaml` | knowledge servers (cognee, cognee-mcp) | `docker compose -f docker-compose.mcp.yaml up -d` |
+
+All three share the external network `hai-network`. The models file is
+GPU-exclusive: exactly one engine runs at a time on the 32 GB RTX 5090.
+
+## 1. Engines (docker-compose.yaml)
+
+Two live engines, mutually exclusive:
+
+- **Basalt / Qwen4-35B-A3B** — port **3423**, the always-on daily driver.
+  Unprofiled service `basalt` (container `hai-basalt`), so it starts with the
+  default compose file / systemd unit and on boot. Slim image built from the
+  official prebuilt release archive (`docker build -t basalt:local -f
+  basalt/Dockerfile basalt/`). Model pack lives under `~/.hai/models/llm/basalt`,
+  writable config/data under `~/.hai/data/basalt`. Engine config is JSON
+  (`basalt_config.json`, v2 schema; validate with `basalt config check`), not
+  CLI flags. Tuning follows upstream `docs/models/qwen4-35b-a3b.md` and field
+  report jesdga95/basalt#1384 (262144 ctx, KV int8 with an elastic pool,
+  `kv-resident` 0 — not held fully VRAM-resident).
+- **NInfer / Qwen3.8-27B** — port **3422**, profile `ninfer` (container
+  `hai-ninfer`). From-scratch C++/CUDA engine (https://github.com/Neroued/ninfer)
+  serving the NVFP4 `.ninfer` artifact with OpenAI Responses, Chat Completions,
+  and Anthropic Messages APIs. No public image; build once with
+  `docker build --tag ninfer:local <src>` (see §5). RTX 5090 server profile:
+  240k context, FP8 KV, MTP3 speculative decode with the optimized proposal
+  head, `--model-id qwen3.8-27b-ninfer`.
+
+llamacpp was deprecated and removed from the compose file (2026-12-28); it is
+no longer a running service. vllm was removed earlier (dead sleep-infinity stub).
+
+Health checks: `curl -m 5 localhost:3423/health` (basalt),
+`curl -m 5 localhost:3422/health` (ninfer, once the 22 GB of weights are loaded).
+
+## 2. Switching engines: `hai`
+
+`~/dotfiles/scripts/hai` (installed from the dotfiles via
+`nixos/modules/user/development/hai.nix`) is the only supported way to flip
+engines. It stops the other engine (including killing an orphan that survived
+SIGTERM and still holds VRAM), starts the selected one, flips pi's
+`settings.json` defaults, and can regenerate the codex catalog:
+
 ```
-# docker/localai/.env
-LOCALAI_MODEL=Qwen3.8-27B-UD-Q4_K_XL.gguf
-```
-llama.cpp flags that must be in `docker-compose.yaml`:
-```
---ctx-size 131072 --jinja
---chat-template-file /templates/qwen3.8-v22.5.jinja   # volume: ./templates:/templates:ro
---reasoning-format deepseek                            # <think> -> reasoning_content (agent harnesses)
---temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0   # 3.8 thinking-mode defaults
---spec-type draft-mtp --spec-draft-n-max 3
+hai qwen4     # or: hai basalt  -> Basalt/Qwen4-35B-A3B on 3423, pi default basalt/qwen4-35b-a3b
+hai ninfer    # or: hai qwen38  -> NInfer/Qwen3.8-27B on 3422,  pi default ninfer/qwen3.8-27b-ninfer
+hai status    # current pi default + health of both ports
+hai catalog   # regenerate ~/.codex/model-catalog.json (see §6)
 ```
 
-Chat template: `templates/qwen3.8-v22.5.jinja` is froggeric's fixed Qwen template v22.5
-(https://huggingface.co/froggeric/Qwen-Fixed-Chat-Templates), used by **both** engines
-(llama.cpp `--chat-template-file`, ninfer `--chat-template`). It replaces the official
-Qwen3.8 template and the earlier local patch `qwen3.8-agent.jinja` (kept as
-`qwen3.8-agent.jinja.bak`). What it adds over the official template:
+Environment overrides: `HAI_STACK_DIR` (stack dir, default
+`$HOME/dotfiles/docker/localai`) and `HAI_SETTINGS` (pi settings.json).
+
+## 3. Apps (docker-compose.apps.yaml)
+
+```
+docker compose -f docker-compose.apps.yaml up -d
+```
+
+- **open-webui** — port 3430. Points at the always-on Basalt engine via
+  `OPENAI_API_BASE_URL` (default `http://host.docker.internal:3423/v1`);
+  switch it when NInfer is the active engine.
+- **comfyui** — port 3431, GPU node-based image generation; models under
+  `~/.hai/models/sd`, outputs to `~/Pictures/hai.outputs`.
+- **n8n** — port 3432, workflow automation; disabled by default (profile
+  `donotstart`): `docker compose -f docker-compose.apps.yaml --profile donotstart up -d n8n`.
+
+## 4. MCP / knowledge servers (docker-compose.mcp.yaml)
+
+```
+docker compose -f docker-compose.mcp.yaml up -d
+```
+
+- **cognee** — knowledge engine, port 3440 (profiles `cognee` + `donotstart`).
+- **cognee-mcp** — SSE MCP server for IDE integration (cursor, claude desktop,
+  vscode), port 3441 (profiles `cognee-mcp` + `donotstart`).
+
+Both were repointed from the deprecated llamacpp to the always-on Basalt
+engine: `LLM_API_BASE=http://host.docker.internal:3423/v1`,
+`LLM_MODEL=qwen4-35b-a3b`. Start with the profiles:
+`docker compose -f docker-compose.mcp.yaml --profile cognee --profile cognee-mcp up -d`.
+
+## 5. NInfer specifics
+
+### Build the image (one-time per update, compiles from source)
+```
+git clone --depth 1 https://github.com/Neroued/ninfer.git /tmp/ninfer-src
+docker tag ninfer:local ninfer:local-<old-date>   # rollback tag
+docker build --tag ninfer:local /tmp/ninfer-src   # long C++/CUDA compile (~15 min)
+rm -rf /tmp/ninfer-src
+hai ninfer                                        # recreate with the new image
+```
+No public image exists (Docker Hub / GHCR checked 2026-12-08: not published).
+Flag renames in the 2026-12 update: `--kv-capacity` (tokens) -> `--context-capacity`
+(bytes|auto), `--host-context-mib` -> `--host-cache-capacity` (bytes|default),
+`--lm-head-draft` -> `--proposal-head optimized`. Compose follows upstream
+`examples/configs/rtx5090-qwen3_8-27b-nvfp4.toml`: `--context-capacity auto`,
+`--memory-headroom 256MiB`, `--prefill-chunk 1024`, default host budget
+(9.15 GiB pinned = 8 GiB + 8 native StateImages). Rollback: retag
+`ninfer:local-20261011` back to `ninfer:local` and restore the old compose command.
+
+### Download the model (~22.1 GiB)
+```
+# if the hf CLI is missing: uv tool install hf
+hf download neroued/Qwen3.8-27B-nvfp4-NInfer \
+  qwen3_8_27b_nvfp4.ninfer \
+  --local-dir ~/.hai/models/llm/ninfer
+```
+This machine already has it as `~/.hai/models/llm/ninfer/Qwen3_8_27b_nvfp4.ninfer`
+(capital Q; the HF artifact name is lowercase) - `NINFER_MODEL` in `.env` matches.
+
+### Limits
+- One GPU, one resident model, 1-8 execution lanes fixed at startup (`--max-concurrency`;
+  compose uses 2).
+- Device KV/State capacity is planned at startup (`--context-capacity auto`); under
+  pressure requests are paused and resumed (host backing: `--host-cache-capacity`).
+- `--spec mtp --draft-tokens 1..5`, or `--spec dflash2 --draft-tokens 1..15` (the artifact
+  includes DFlash2 companion weights; 7 is the recommended setting).
+- `--vision` enables image/video input (off by default to save VRAM).
+- `--host-cache-capacity` sizes the pinned host budget for KV/state spill (default on
+  the 5090: 8 GiB + 8 native StateImages ≈ 9.15 GiB pinned), which lets the 240k
+  context fit alongside the weights.
+- Model-aware sampling defaults (Qwen3.8 thinking: temp 1.0, top-p 0.95, top-k 20);
+  `--preserve-thinking` keeps closed-turn reasoning across multi-turn agent sessions.
+- `GET /metrics` (Prometheus) and `GET /v1/models` on the same port.
+
+Measured on the 5090 (ninfer perf docs, MTP3, FP8 KV): prefill ~12.8k tok/s at a 7.7k prompt;
+saturated decode 148 tok/s (C=1), 291 (C=2), 522 (C=4), 922 (C=8). A 240k context fits
+after weights (252,928 max on the 5090).
+
+## 6. pi config
+
+### models.json (home-manager: nixos/modules/user/development/default.nix)
+Home-manager owns `~/.pi/agent/models.json` from `programs.pi-coding-agent`.
+Two providers, one per engine:
+
+- `providers.basalt` — `baseUrl = "http://localhost:3423/v1"`, model
+  `qwen4-35b-a3b`, `thinkingFormat = "openai"` (native `reasoning_effort`;
+  omitted when thinking is off, so the server default `reasoning-effort none`
+  in `basalt_config.json` covers off). Level map: off->none, minimal->low,
+  low->low, medium->medium, high->high, xhigh->xhigh, max->xhigh. Context 262144.
+- `providers.ninfer` — `baseUrl = "http://localhost:3422/v1"`, model
+  `qwen3.8-27b-ninfer`, `thinkingFormat = "chat-template"` with
+  `chatTemplateKwargs` (`enable_thinking`, `reasoning_effort` omitWhenOff,
+  `preserve_thinking`). Level map: minimal/low->low, medium->medium,
+  high/xhigh->xhigh, max->null. Context 240000, image input enabled.
+
+If you ever hand-edited `~/.pi/agent/models.json`, delete it and rebuild
+(home-manager won't overwrite a regular file; backup kept as `models.json.bak`).
+
+### settings.json
+`hai qwen4` / `hai ninfer` rewrites `defaultProvider`/`defaultModel`
+(`~/.pi/agent/settings.json`). `defaultThinkingLevel` is yours to set
+(currently `high`).
+
+### Running pi from scripts
+```
+timeout 600 pi -p "task" </dev/null
+```
+
+### pi permissions (decision needed)
+`bash: "*": "ask"` = deny in `-p` mode. Pick one:
+- the interactive TUI only: leave as is
+- `-p` usable: `bash "*": "allow"` with `ask`/`deny` for `rm -rf`, `sudo`, `git push`, `git reset --hard`, etc.
+  Also add `external_directory_read: {"*": "allow"}`.
+
+## 7. Codex (`~/.codex/config.toml`)
+```toml
+model_provider = "basalt"
+model = "qwen4-35b-a3b"
+model_reasoning_effort = "high"
+model_catalog_json = "/home/alex/.codex/model-catalog.json"
+web_search = "disabled"          # top-level; NOT under [tools]
+
+[features]
+multi_agent = false
+goals = false
+
+[model_providers.basalt]
+name = "basalt"
+base_url = "http://localhost:3423/v1"
+wire_api = "responses"
+stream_idle_timeout_ms = 10000000
+request_max_retries = 2
+stream_max_retries = 2
+```
+For NInfer sessions use `[model_providers.ninfer] base_url = "http://localhost:3422/v1"`
+with `model = "qwen3.8-27b-ninfer"`; `wire_api = "responses"` is native there.
+
+Catalog: `codex/make-catalog.py` builds `~/.codex/model-catalog.json` = codex's
+bundled catalog plus three local entries:
+- `qwen3.8-27b` — legacy GGUF entry kept for compatibility (llamacpp deprecated;
+  entry stays usable), apply_patch as freeform tool.
+- `qwen3.8-27b-ninfer` — port 3422, `apply_patch_tool_type: null` (NInfer
+  rejects Responses `type: "custom"` tools; codex edits files via the shell
+  tool), 240k context.
+- `qwen4-35b-a3b` — port 3423, `apply_patch_tool_type: null` (basalt uses XML
+  tool framing; editing goes through the shell tool), 262144 context.
+
+Regenerate after every codex upgrade, or via the switcher:
+```
+hai catalog            # or: uv run python ~/dotfiles/docker/localai/codex/make-catalog.py
+codex debug models | grep -c qwen
+```
+Test:
+```
+timeout 300 codex exec --skip-git-repo-check "What Python version is installed? Check." </dev/null
+```
+
+## 8. Chat template (v22.5)
+
+`templates/qwen3.8-v22.5.jinja` is froggeric's fixed Qwen template v22.5
+(https://huggingface.co/froggeric/Qwen-Fixed-Chat-Templates), mounted read-only
+into ninfer (`--chat-template /templates/qwen3.8-v22.5.jinja`). It replaces the
+official Qwen3.8 template and the earlier local patch `qwen3.8-agent.jinja`
+(still in `templates/`). What it adds over the official template:
 - default `reasoning_effort` = `medium` (zero injected tokens); `high|max|ultracode|extreme`
   -> `xhigh`, `minimal` -> `low`, `none|off` -> thinking off
 - `enable_thinking: false` fast mode (official 3.8 template crashed on it)
@@ -31,163 +232,7 @@ Qwen3.8 template and the earlier local patch `qwen3.8-agent.jinja` (kept as
   (`max_tool_arg_chars`, `max_tool_response_chars`), inline `<|think_*|>` steering tags
 - minijinja/minja safe (no Python-only filters)
 Render smoke test: `templates/test_v22.5_render.py` (needs jinja2: `uv run --with jinja2`).
-When swapping template versions: back up the old file, update both compose commands,
-recreate both services, and re-run the render test.
-```
-docker pull ghcr.io/ggml-org/llama.cpp:server-cuda   # images before ~Sep 2026 can't load qwen35
-cd ~/dotfiles/docker/localai && docker compose up -d llamacpp
-curl -m 5 localhost:3420/health                       # {"status":"ok"}
-```
-
-## 2. pi models.json (home-manager: nixos/modules/user/development/default.nix)
-```nix
-programs.pi-coding-agent.models.providers.llamacpp = {
-  baseUrl = "http://localhost:3420/v1";
-  api = "openai-completions";
-  apiKey = "local-not-needed";
-  compat = {
-    supportsDeveloperRole = false;
-    supportsStore = false;
-    supportsReasoningEffort = false;
-    maxTokensField = "max_tokens";
-    thinkingFormat = "chat-template";
-    chatTemplateKwargs = {
-      enable_thinking = { "$var" = "thinking.enabled"; };
-      reasoning_effort = { "$var" = "thinking.effort"; omitWhenOff = true; };
-      preserve_thinking = true;
-    };
-  };
-  models = [{
-    id = "qwen3.8-27b";
-    reasoning = true;
-    thinkingLevelMap = { minimal = "low"; low = "low"; medium = "medium"; high = "xhigh"; xhigh = "xhigh"; max = null; };
-    contextWindow = 131072;
-    maxTokens = 32768;
-    samplingParams = { temperature = 0.6; top_p = 0.95; top_k = 20; min_p = 0.0; };
-  }];
-};
-```
-Then delete the hand-written `~/.pi/agent/models.json` and rebuild (home-manager won't overwrite a regular file).
-
-## 3. pi settings.json
-```json
-"defaultProvider": "llamacpp",
-"defaultModel": "qwen3.8-27b",
-"defaultThinkingLevel": "high"
-```
-
-## 4. Running pi from scripts
-```
-timeout 600 pi -p "task" </dev/null
-```
-
-## 5. pi permissions (decision needed)
-`bash: "*": "ask"` = deny in `-p` mode. Pick one:
-- the interactive TUI only: leave as is
-- `-p` usable: `bash "*": "allow"` with `ask`/`deny` for `rm -rf`, `sudo`, `git push`, `git reset --hard`, etc.
-  Also add `external_directory_read: {"*": "allow"}`.
-
-## 6. Codex (`~/.codex/config.toml`)
-```toml
-model_provider = "llamacpp"
-model = "qwen3.8-27b"
-model_reasoning_effort = "high"
-model_catalog_json = "/home/alex/.codex/model-catalog.json"
-web_search = "disabled"          # top-level; NOT under [tools]
-
-[features]
-multi_agent = false
-goals = false
-
-[model_providers.llamacpp]
-name = "llama.cpp"
-base_url = "http://localhost:3420/v1"
-wire_api = "responses"
-stream_idle_timeout_ms = 10000000
-request_max_retries = 2
-stream_max_retries = 2
-```
-Generate the model catalog (re-run after every codex upgrade):
-```
-python3 ~/dotfiles/docker/localai/codex/make-catalog.py
-```
-Test:
-```
-timeout 300 codex exec --skip-git-repo-check "What Python version is installed? Check." </dev/null
-```
-
-## NInfer (llama.cpp alternative)
-
-NInfer (https://github.com/Neroued/ninfer) is a from-scratch C++/CUDA engine built for the
-RTX 5090. It serves Qwen3.8-27B as an NVFP4 `.ninfer` artifact with OpenAI Responses, Chat
-Completions, and Anthropic Messages APIs. There is no public image; the runtime is built
-locally once. The server advertises its own model id, `qwen3.8-27b-ninfer`
-(`--model-id`), so pi/codex entries for the two engines are separate models, not just
-different base URLs (3420 vs 3422).
-
-Measured on the 5090 (ninfer perf docs, MTP3, FP8 KV): prefill ~12.8k tok/s at a 7.7k prompt
-(llama.cpp Q4_K_XL: ~3.3k); saturated decode 148 tok/s (C=1), 291 (C=2), 522 (C=4), 922 (C=8).
-A 240k context fits after weights (252,928 max on the 5090).
-
-### 1. Build the image (one-time per update, compiles from source)
-```
-git clone --depth 1 https://github.com/Neroued/ninfer.git /tmp/ninfer-src
-docker tag ninfer:local ninfer:local-<old-date>   # rollback tag
-docker build --tag ninfer:local /tmp/ninfer-src   # long C++/CUDA compile (~15 min)
-rm -rf /tmp/ninfer-src
-docker compose up -d ninfer                       # recreate with new image
-```
-No public image exists (Docker Hub / GHCR checked 2026-12-08: not published).
-Flag renames in the 2026-12 update: `--kv-capacity` (tokens) -> `--context-capacity`
-(bytes|auto), `--host-context-mib` -> `--host-cache-capacity` (bytes|default),
-`--lm-head-draft` -> `--proposal-head optimized`. Compose now follows upstream
-`examples/configs/rtx5090-qwen3_8-27b-nvfp4.toml`: `--context-capacity auto`,
-`--memory-headroom 256MiB`, `--prefill-chunk 1024`, default host budget
-(9.15 GiB pinned = 8 GiB + 8 native StateImages). Rollback: retag
-`ninfer:local-20261011` back to `ninfer:local` and restore the old compose command.
-
-### 2. Download the model (~22.1 GiB)
-```
-# if the hf CLI is missing: uv tool install hf
-hf download neroued/Qwen3.8-27B-nvfp4-NInfer \
-  qwen3_8_27b_nvfp4.ninfer \
-  --local-dir ~/.hai/models/llm/ninfer
-```
-This machine already has it as `~/.hai/models/llm/ninfer/Qwen3_8_27b_nvfp4.ninfer`
-(capital Q; the HF artifact name is lowercase) - `NINFER_MODEL` in `.env` matches.
-```
-
-### 3. Switch engines (mutually exclusive on one 32 GB GPU)
-```
-docker compose stop llamacpp
-docker compose --profile ninfer up -d ninfer
-curl -m 5 localhost:3422/health        # {"status":"ok"} once the 22 GB of weights are loaded
-# back to llama.cpp:
-docker compose stop ninfer
-docker compose up -d llamacpp
-```
-
-### 4. Point clients at it
-- pi: `qwen3.8-27b-ninfer` under provider `ninfer` in `~/.pi/agent/models.json`
-  (managed by home-manager, `programs.pi-coding-agent` in `dotfiles/nixos`);
-  pick it with `/model`.
-- codex: `[model_providers.ninfer] base_url = "http://localhost:3422/v1"` - `wire_api = "responses"`
-  is native here (llama.cpp only emulates it). The catalog entry `qwen3.8-27b-ninfer`
-  (from `codex/make-catalog.py`) has no apply_patch tool because NInfer rejects
-  `type: "custom"` tools; codex edits files via the shell tool instead.
-- open-webui: `OPENAI_API_BASE_URL=http://ninfer:8080/v1 docker compose up -d open-webui`
-
-### Limits
-- One GPU, one resident model, 1-8 execution lanes fixed at startup (`--max-concurrency`).
-- Device KV/State capacity is planned at startup (`--context-capacity auto`); under
-  pressure requests are paused and resumed (host backing: `--host-cache-capacity`).
-- `--spec mtp --draft-tokens 1..5`, or `--spec dflash2 --draft-tokens 1..15` (the artifact
-  includes DFlash2 companion weights; 7 is the recommended setting).
-- `--vision` enables image/video input (off by default to save VRAM); the compose
-  profile enables it with `--media-live-capacity 2GiB`.
-- `--host-cache-capacity` sizes the pinned host budget for KV/state spill (default on
-  the 5090: 8 GiB + 8 native StateImages ≈ 9.15 GiB pinned), which lets the 240k
-  context fit alongside the weights.
-- Model-aware sampling defaults (Qwen3.8 thinking: temp 1.0, top-p 0.95, top-k 20);
-  `--preserve-thinking` keeps closed-turn reasoning across multi-turn agent sessions.
-- `GET /metrics` (Prometheus) and `GET /v1/models` on the same port.
+Basalt does not use the jinja template — its thinking control rides the native
+OpenAI `reasoning_effort` field (see §6). When swapping template versions: back up
+the old file, update the ninfer compose command if needed, recreate ninfer, and
+re-run the render test.
