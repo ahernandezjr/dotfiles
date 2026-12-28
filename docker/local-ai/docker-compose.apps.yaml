@@ -1,7 +1,7 @@
 # Hekarch AI Stack — LLM applications
 # Web UI and image generation. Separate from the models compose so they can
 # run alongside whichever engine is active.
-# Location: docker/localai/docker-compose.apps.yaml
+# Location: docker/local-ai/docker-compose.apps.yaml
 #   docker compose -f docker-compose.apps.yaml up -d
 
 name: local-ai-apps

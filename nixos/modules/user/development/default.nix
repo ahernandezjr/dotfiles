@@ -73,7 +73,7 @@ in
       # Home-manager owns ~/.pi/agent/models.json from this block (was a
       # hand-written file; backup kept as models.json.bak next to it).
       models = {
-        # NInfer (docker/localai, port 3422): same Qwen3.8-27B weights as NVFP4,
+        # NInfer (docker/local-ai, port 3422): same Qwen3.8-27B weights as NVFP4,
         # separate model id so pi can pick the engine. Thinking control rides
         # chat_template_kwargs, which the NInfer Qwen template accepts
         # (enable_thinking / reasoning_effort / preserve_thinking).
@@ -119,7 +119,7 @@ in
             }
           ];
         };
-        # Basalt (docker/localai, port 3423): Qwen4-35B-A3B (nokeep Unbound v2.0
+        # Basalt (docker/local-ai, port 3423): Qwen4-35B-A3B (nokeep Unbound v2.0
         # NVFP4 pack) on the C++ basalt engine, alternative to NInfer.
         # Thinking control rides the native OpenAI reasoning_effort field:
         # pi sends it only while thinking is ON; with thinking off the server's

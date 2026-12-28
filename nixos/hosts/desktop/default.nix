@@ -18,8 +18,8 @@
     docker = {
       enable = true;
       containers = {
-        qbittorentvpn.enable = true;
-        localai.enable = false;
+        qbitvpn.enable = true;
+        local-ai.enable = false;
         dnd-kit.enable = true;
       };
     };

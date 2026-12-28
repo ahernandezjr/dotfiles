@@ -22,12 +22,12 @@
 #   hai catalog  regenerate the codex model catalog (local LLM entries)
 #
 # Environment overrides:
-#   HAI_STACK_DIR  localai stack dir    (default $HOME/dotfiles/docker/localai)
+#   HAI_STACK_DIR  local-ai stack dir    (default $HOME/dotfiles/docker/local-ai)
 #   HAI_SETTINGS   pi settings.json     (default $HOME/.pi/agent/settings.json)
 
 set -euo pipefail
 
-STACK_DIR="${HAI_STACK_DIR:-$HOME/dotfiles/docker/localai}"
+STACK_DIR="${HAI_STACK_DIR:-$HOME/dotfiles/docker/local-ai}"
 SETTINGS="${HAI_SETTINGS:-$HOME/.pi/agent/settings.json}"
 
 usage() {

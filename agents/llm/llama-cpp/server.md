@@ -1,12 +1,12 @@
 # llama.cpp server
 
-Docker-based, managed by `../../../docker/localai/docker-compose.yaml`
+Docker-based, managed by `../../../docker/local-ai/docker-compose.yaml`
 (service `llamacpp`, container `hai-llamacpp`).
 
 - Image: `ghcr.io/ggml-org/llama.cpp:server-cuda`
 - Host port: **3420** → container 8080
 - Model volume: `~/.hai/models/llm/gguf` → `/models`
-- Templates: `docker/localai/templates` → `/templates`
+- Templates: `docker/local-ai/templates` → `/templates`
 - GPU: CDI nvidia, all devices
 
 ## Current server flags

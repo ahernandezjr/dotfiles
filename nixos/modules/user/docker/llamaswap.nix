@@ -6,7 +6,7 @@
 }:
 
 let
-  cfg = config.userSettings.docker.containers.localai or { enable = false; };
+  cfg = config.userSettings.docker.containers.local-ai or { enable = false; };
   llamaswap = pkgs.writeShellApplication {
     name = "llamaswap";
     runtimeInputs = with pkgs; [
@@ -19,7 +19,7 @@ let
     text = ''
       MODEL_DIR="''${HOME}/.hai/models/llm/gguf"
       DOTFILES_DIR="''${HOME}/dotfiles"
-      ENV_FILE="''${DOTFILES_DIR}/docker/localai/.env"
+      ENV_FILE="''${DOTFILES_DIR}/docker/local-ai/.env"
 
       if [ ! -d "$MODEL_DIR" ]; then
         echo "Error: Model directory $MODEL_DIR not found."
@@ -41,7 +41,7 @@ let
 
         # Restart LocalAI container
         echo "Restarting LocalAI container..."
-        cd "$DOTFILES_DIR/docker/localai"
+        cd "$DOTFILES_DIR/docker/local-ai"
         docker-compose restart llamacpp cognee cognee-mcp
         echo "Done."
       else

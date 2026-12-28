@@ -4,7 +4,7 @@ Configs for the local LLM stack. Model weights never go in git.
 
 ## Stack (Hekarch AI)
 
-The docker stack lives in `../../docker/localai/` (compose file, templates,
+The docker stack lives in `../../docker/local-ai/` (compose file, templates,
 docs). This directory holds per-engine configs and notes that the compose
 references or that document how a server is configured.
 
@@ -21,7 +21,7 @@ references or that document how a server is configured.
 
 - GGUF models: `~/.hai/models/llm/gguf/` (mounted at `/models` in the
   llama.cpp container)
-- Chat templates: `../../docker/localai/templates/` (mounted at `/templates`)
+- Chat templates: `../../docker/local-ai/templates/` (mounted at `/templates`)
 - Caches: `~/.hai/cache/`
 
 ## Consumers
@@ -34,15 +34,15 @@ Both harnesses point at the llama.cpp server:
   `base_url = "http://localhost:3420/v1"`, `wire_api = "responses"`
 
 The codex model catalog is generated, not hand-edited:
-`python3 ../../docker/localai/codex/make-catalog.py` →
+`python3 ../../docker/local-ai/codex/make-catalog.py` →
 `~/.codex/model-catalog.json`.
 
 ## Adding a model
 
 1. Download the GGUF into `~/.hai/models/llm/gguf/`.
 2. If it needs a custom chat template, add it to
-   `../../docker/localai/templates/`.
+   `../../docker/local-ai/templates/`.
 3. Update the llama.cpp service command in
-   `../../docker/localai/docker-compose.yaml` (or set `LOCALAI_MODEL`).
+   `../../docker/local-ai/docker-compose.yaml` (or set `LOCALAI_MODEL`).
 4. Add the model to `agents/pi/models.json` (pi) and regenerate the codex
    catalog.

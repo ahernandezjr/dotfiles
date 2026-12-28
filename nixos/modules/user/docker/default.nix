@@ -1,5 +1,5 @@
 # Docker Compose stacks as user systemd services (start on session start).
-# docker = { enable = true; containers = { defaults = { ... }; qbittorentvpn = { enable = true; }; }; }
+# docker = { enable = true; containers = { defaults = { ... }; qbitvpn = { enable = true; }; }; }
 {
   config,
   lib,

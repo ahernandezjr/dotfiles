@@ -9,7 +9,7 @@
 # step. Model definitions come from home-manager (development/default.nix);
 # the script only flips settings.json defaults and stops/starts services.
 let
-  cfg = config.userSettings.docker.containers.localai or { enable = false; };
+  cfg = config.userSettings.docker.containers.local-ai or { enable = false; };
   hai = pkgs.writeShellApplication {
     name = "hai";
     text = builtins.readFile ../../../../scripts/hai;
