@@ -16,6 +16,7 @@ docker/dnd-kit/.env
 
 # Debugging
 result
+.ruff_cache/
 
 # Agents
 agents/*/auth.json

@@ -7,8 +7,9 @@
 #   Basalt  -> Qwen4-35B-A3B   (port 3423, pi provider "basalt")
 #   NInfer  -> Qwen3.8-27B     (port 3422, pi provider "ninfer")
 #
-# This script only flips pi's settings.json defaults and starts/stops the
-# docker-compose services; the model definitions live in home-manager
+# This script flips pi's settings.json defaults, starts/stops the
+# docker-compose services, and regenerates the codex model catalog; the pi
+# model definitions live in home-manager
 # (nixos/modules/user/development/default.nix). The script itself is the
 # source of truth and lives here in the dotfiles; the nix module
 # (nixos/modules/user/development/hai.nix) reads this file and installs it,
@@ -18,6 +19,7 @@
 #   hai qwen4    switch to Basalt / Qwen4-35B-A3B
 #   hai ninfer   switch to NInfer / Qwen3.8-27B
 #   hai status   show the current pi default and engine health
+#   hai catalog  regenerate the codex model catalog (local LLM entries)
 #
 # Environment overrides:
 #   HAI_STACK_DIR  localai stack dir    (default $HOME/dotfiles/docker/localai)
@@ -29,10 +31,11 @@ STACK_DIR="${HAI_STACK_DIR:-$HOME/dotfiles/docker/localai}"
 SETTINGS="${HAI_SETTINGS:-$HOME/.pi/agent/settings.json}"
 
 usage() {
-  echo "usage: hai [qwen4|ninfer|status]"
-  echo "  qwen4   Qwen4-35B-A3B on Basalt     (port 3423, provider basalt)"
-  echo "  ninfer  Qwen3.8-27B on NInfer       (port 3422, provider ninfer)"
-  echo "  status  show current selection + health"
+  echo "usage: hai [qwen4|ninfer|status|catalog]"
+  echo "  qwen4    Qwen4-35B-A3B on Basalt     (port 3423, provider basalt)"
+  echo "  ninfer   Qwen3.8-27B on NInfer       (port 3422, provider ninfer)"
+  echo "  status   show current selection + health"
+  echo "  catalog  regenerate the codex model catalog"
 }
 
 # Point pi's settings.json defaultProvider/defaultModel at a provider/model.
@@ -100,7 +103,11 @@ print("pi default:", data.get("defaultProvider", "?") + "/" + data.get("defaultM
 PY
     health 3423 hai-basalt
     health 3422 hai-ninfer
-    health 3420 hai-llamacpp
+    ;;
+  catalog)
+    # Regenerate ~/.codex/model-catalog.json from codex's bundled catalog plus
+    # the local LLM entries (qwen3.8-27b, qwen3.8-27b-ninfer, qwen4-35b-a3b).
+    uv run python "$STACK_DIR/codex/make-catalog.py"
     ;;
   *)
     usage

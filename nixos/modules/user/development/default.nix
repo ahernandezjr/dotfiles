@@ -17,6 +17,7 @@ in
   # on final config).
   imports = [
     inputs.pi.homeModules.default
+    ./hai.nix
   ];
 
   options.userSettings.development = {
@@ -72,48 +73,6 @@ in
       # Home-manager owns ~/.pi/agent/models.json from this block (was a
       # hand-written file; backup kept as models.json.bak next to it).
       models = {
-        providers.llamacpp = {
-          baseUrl = "http://localhost:3420/v1";
-          api = "openai-completions";
-          apiKey = "local-not-needed";
-          compat = {
-            supportsDeveloperRole = false;
-            supportsStore = false;
-            supportsReasoningEffort = false;
-            maxTokensField = "max_tokens";
-            thinkingFormat = "chat-template";
-            chatTemplateKwargs = {
-              enable_thinking = { "$var" = "thinking.enabled"; };
-              reasoning_effort = { "$var" = "thinking.effort"; omitWhenOff = true; };
-              preserve_thinking = true;
-            };
-          };
-          models = [
-            {
-              id = "qwen3.8-27b";
-              name = "Qwen3.8 27B (local llama.cpp)";
-              reasoning = true;
-              thinkingLevelMap = {
-                minimal = "low";
-                low = "low";
-                medium = "medium";
-                high = "xhigh";
-                xhigh = "xhigh";
-                max = null;
-              };
-              input = [ "text" ];
-              contextWindow = 131072;
-              maxTokens = 32768;
-              samplingParams = {
-                temperature = 0.6;
-                top_p = 0.95;
-                top_k = 20;
-                min_p = 0.0;
-              };
-              cost = { input = 0; output = 0; cacheRead = 0; cacheWrite = 0; };
-            }
-          ];
-        };
         # NInfer (docker/localai, port 3422): same Qwen3.8-27B weights as NVFP4,
         # separate model id so pi can pick the engine. Thinking control rides
         # chat_template_kwargs, which the NInfer Qwen template accepts
@@ -151,7 +110,56 @@ in
               contextWindow = 240000;
               maxTokens = 32768;
               samplingParams = {
-                temperature = 0.6;
+                temperature = 1.0;  # Qwen 3.8 thinking-mode official default (froggeric v22.5 docs)
+                top_p = 0.95;
+                top_k = 20;
+                min_p = 0.0;
+              };
+              cost = { input = 0; output = 0; cacheRead = 0; cacheWrite = 0; };
+            }
+          ];
+        };
+        # Basalt (docker/localai, port 3423): Qwen4-35B-A3B (nokeep Unbound v2.0
+        # NVFP4 pack) on the C++ basalt engine, alternative to NInfer.
+        # Thinking control rides the native OpenAI reasoning_effort field:
+        # pi sends it only while thinking is ON; with thinking off the server's
+        # config default (reasoning-effort none) keeps thinking off. Response
+        # thoughts come back as reasoning_content. Level map per engine docs +
+        # field report jesdga95/basalt#1384: minimal -> low (safer agent floor),
+        # medium maps to high inside the engine, max aliases xhigh.
+        providers.basalt = {
+          baseUrl = "http://localhost:3423/v1";
+          api = "openai-completions";
+          apiKey = "local-not-needed";
+          compat = {
+            supportsDeveloperRole = false;
+            supportsStore = false;
+            supportsReasoningEffort = true;
+            maxTokensField = "max_tokens";
+            thinkingFormat = "openai";
+          };
+          models = [
+            {
+              id = "qwen4-35b-a3b";
+              name = "Qwen4 35B A3B (local Basalt, Unbound v2.0)";
+              reasoning = true;
+              # off -> none: with pi's openai thinkingFormat the effort field is
+              # omitted entirely when thinking is off, so the server default
+              # (reasoning-effort none in basalt_config.json) also covers it.
+              thinkingLevelMap = {
+                off = "none";
+                minimal = "low";
+                low = "low";
+                medium = "medium";
+                high = "high";
+                xhigh = "xhigh";
+                max = "xhigh";
+              };
+              input = [ "text" ];
+              contextWindow = 262144;
+              maxTokens = 32768;
+              samplingParams = {
+                temperature = 1.0;  # Qwen4 generation_config.json defaults
                 top_p = 0.95;
                 top_k = 20;
                 min_p = 0.0;
