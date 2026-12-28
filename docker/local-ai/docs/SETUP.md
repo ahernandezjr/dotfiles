@@ -1,10 +1,10 @@
 # Setup: local AI stack (engines + apps + MCP)
 
-Three compose files in `docker/localai/`, split by role:
+Three compose files in `docker/local-ai/`, split by role:
 
 | File | Role | Start with |
 |---|---|---|
-| `docker-compose.yaml` | LLM inference engines (basalt, ninfer) | auto-started by the systemd unit `docker-compose-localai` |
+| `docker-compose.yaml` | LLM inference engines (basalt, ninfer) | auto-started by the systemd unit `docker-compose-local-ai` |
 | `docker-compose.apps.yaml` | web UI + image gen (open-webui, comfyui, n8n) | `docker compose -f docker-compose.apps.yaml up -d` |
 | `docker-compose.mcp.yaml` | knowledge servers (cognee, cognee-mcp) | `docker compose -f docker-compose.mcp.yaml up -d` |
 
@@ -55,7 +55,7 @@ hai catalog   # regenerate ~/.codex/model-catalog.json (see §6)
 ```
 
 Environment overrides: `HAI_STACK_DIR` (stack dir, default
-`$HOME/dotfiles/docker/localai`) and `HAI_SETTINGS` (pi settings.json).
+`$HOME/dotfiles/docker/local-ai`) and `HAI_SETTINGS` (pi settings.json).
 
 ## 3. Apps (docker-compose.apps.yaml)
 
@@ -205,7 +205,7 @@ bundled catalog plus three local entries:
 
 Regenerate after every codex upgrade, or via the switcher:
 ```
-hai catalog            # or: uv run python ~/dotfiles/docker/localai/codex/make-catalog.py
+hai catalog            # or: uv run python ~/dotfiles/docker/local-ai/codex/make-catalog.py
 codex debug models | grep -c qwen
 ```
 Test:
