@@ -23,6 +23,7 @@ services:
     environment:
       - FOUNDRY_PROXY_PORT=443
       - FOUNDRY_PROXY_SSL=true
+      - FOUNDRY_TELEMETRY=false
     # Optional: use Docker secrets instead of env_file (see felddy/foundryvtt-docker README)
     # secrets:
     #   - source: foundry_config
