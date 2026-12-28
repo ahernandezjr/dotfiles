@@ -1,0 +1,30 @@
+{
+  "version": 2,
+  "engine": {
+    "expert-cache": "auto",
+    "prefill": "auto",
+    "spec": 8,
+    "vram-reserve-mib": 700,
+    "checkpoint-pool-mib": 1600,
+    "ram-reserve-mib": 8192
+  },
+  "models": [
+    {
+      "model": "/models/Qwen4-35B-A3B-Unbound-NVFP4.basalt",
+      "alias": "qwen4-35b-a3b",
+      "kv": "int8",
+      "max-context": 262144,
+      "max-running": 2,
+      "kv-resident": 0,
+      "resident-experts": false,
+      "fit-max-tokens": true,
+      "ple-io": "ram",
+      "reasoning-effort": "none",
+      "vision": "dynamic",
+      "conversation-cache-mib": 4096
+    }
+  ],
+  "server": {
+    "port": 8080
+  }
+}

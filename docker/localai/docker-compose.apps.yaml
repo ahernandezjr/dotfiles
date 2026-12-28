@@ -1,0 +1,74 @@
+# Hekarch AI Stack — LLM applications
+# Web UI and image generation. Separate from the models compose so they can
+# run alongside whichever engine is active.
+# Location: docker/localai/docker-compose.apps.yaml
+#   docker compose -f docker-compose.apps.yaml up -d
+
+name: local-ai-apps
+
+services:
+  # Open WebUI - web interface for LLMs. Points at the always-on Basalt
+  # engine (Qwen4, port 3423). Switch OPENAI_API_BASE_URL for NInfer.
+  open-webui:
+    image: ghcr.io/open-webui/open-webui:main
+    container_name: hai-open-webui
+    restart: unless-stopped
+    ports:
+      - "3430:3430"
+    volumes:
+      - ${HOME}/.hai/data/open-webui:/app/backend/data
+    environment:
+      - PORT=3430
+      - OPENAI_API_BASE_URL=${OPENAI_API_BASE_URL:-http://host.docker.internal:3423/v1}
+      - OPENAI_API_KEY=hai-local-not-needed
+      - WEBUI_SECRET_KEY=hai-secret-change-me
+
+  # ComfyUI - node-based Stable Diffusion image generation.
+  comfyui:
+    image: yanwk/comfyui-boot:nightly
+    container_name: hai-comfyui
+    restart: unless-stopped
+    ports:
+      - "3431:8188"
+    volumes:
+      - ${HOME}/.hai/models/sd:/root/ComfyUI/models
+      - ${HOME}/.hai/cache/huggingface:/root/.cache/huggingface/hub
+      - ${HOME}/.hai/cache/torch:/root/.cache/torch/hub
+      - ${HOME}/.hai/data/comfyui/user:/root/ComfyUI/user
+      - ${HOME}/Pictures/hai.outputs/comfyui-input:/root/ComfyUI/input
+      - ${HOME}/Pictures/hai.outputs:/root/ComfyUI/output
+      - ${HOME}/.hai/data/comfyui/custom_nodes:/root/ComfyUI/custom_nodes
+    environment:
+      - CLI_ARGS=--listen 0.0.0.0 --port 8188
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: cdi
+              capabilities: [gpu]
+              device_ids:
+                - nvidia.com/gpu=all
+
+  # n8n - workflow automation tool (disabled by default).
+  n8n:
+    image: n8nio/n8n:latest
+    container_name: hai-n8n
+    restart: unless-stopped
+    profiles:
+      - donotstart
+    ports:
+      - "3432:5678"
+    volumes:
+      - ${HOME}/.hai/n8n:/home/node/.n8n
+    environment:
+      - N8N_HOST=0.0.0.0
+      - N8N_PORT=5678
+      - N8N_PROTOCOL=http
+      - WEBHOOK_URL=http://localhost:3432/
+      - GENERIC_TIMEZONE=America/Chicago
+      - N8N_LOG_LEVEL=info
+
+networks:
+  default:
+    name: hai-network
+    external: true

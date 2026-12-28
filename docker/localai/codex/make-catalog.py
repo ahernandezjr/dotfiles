@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Build ~/.codex/model-catalog.json = Codex's bundled catalog + local Qwen entries.
 
-Two local entries for the same base model:
-  - qwen3.8-27b         -> llama.cpp (port 3420), apply_patch as freeform custom tool
+Local entries:
+  - qwen3.8-27b         -> llama.cpp (port 3420), apply_patch as freeform tool
+                           (llamacpp deprecated but GGUF kept; entry stays usable)
   - qwen3.8-27b-ninfer  -> NInfer (port 3422), apply_patch_tool_type: null.
                            NInfer rejects Responses `type: "custom"` tools, so the
                            entry must not advertise apply_patch; codex then edits
                            files via the shell tool.
+  - qwen4-35b-a3b       -> Basalt (port 3423), apply_patch_tool_type: null.
+                           Basalt uses XML tool framing; editing goes via shell.
 
 Re-run after upgrading codex (the catalog schema tracks the codex version):
     python3 make-catalog.py && codex debug models | grep -c qwen
@@ -19,7 +22,8 @@ import subprocess
 OUT = os.path.expanduser("~/.codex/model-catalog.json")
 SLUG = "qwen3.8-27b"  # must match llama.cpp --alias
 NINFER_SLUG = "qwen3.8-27b-ninfer"  # must match ninfer --model-id
-BASE = "gpt-5.4"  # newest entry without code_mode_only / responses_lite
+BASALT_SLUG = "qwen4-35b-a3b"  # must match basalt alias / pi model id
+BASE = "gpt-5.5"  # newest entry without code_mode_only / responses_lite
 
 APPLY_PATCH_GUIDE = r"""
 
@@ -60,7 +64,7 @@ raw = subprocess.run(
 if raw.returncode != 0:
     raw = subprocess.run(["codex", "debug", "models", "--bundled"], capture_output=True, text=True, timeout=60, check=True)
 cat = json.loads(raw.stdout)
-cat["models"] = [m for m in cat["models"] if m["slug"] not in (SLUG, NINFER_SLUG)]
+cat["models"] = [m for m in cat["models"] if m["slug"] not in (SLUG, NINFER_SLUG, BASALT_SLUG)]
 
 q = copy.deepcopy(next(m for m in cat["models"] if m["slug"] == BASE))
 q.update({
@@ -124,6 +128,19 @@ n["base_instructions"] = plain_instructions
 if isinstance(n.get("model_messages"), dict) and n["model_messages"].get("instructions_template"):
     n["model_messages"]["instructions_template"] = plain_template
 cat["models"].append(n)
+
+# Basalt variant: Qwen4-35B-A3B (nokeep Unbound NVFP4) on the basalt engine,
+# port 3423. No apply_patch (basalt uses XML tool framing); file editing goes
+# through the shell tool. 262144 context per basalt_config.json max-context.
+b = copy.deepcopy(n)
+b.update({
+    "slug": BASALT_SLUG,
+    "display_name": "Qwen4 35B A3B (local, Basalt)",
+    "description": "Local Qwen4 35B A3B via Basalt (port 3423)",
+    "context_window": 262144,
+    "max_context_window": 262144,
+})
+cat["models"].append(b)
 
 with open(OUT, "w") as f:
     json.dump(cat, f, indent=1)

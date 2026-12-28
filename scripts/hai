@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# hai — switch pi's default model between the local GPU engines and manage
+# their containers.
+#
+# The engines are mutually exclusive on the 32 GB RTX 5090, so exactly one
+# runs at a time:
+#   Basalt  -> Qwen4-35B-A3B   (port 3423, pi provider "basalt")
+#   NInfer  -> Qwen3.8-27B     (port 3422, pi provider "ninfer")
+#
+# This script only flips pi's settings.json defaults and starts/stops the
+# docker-compose services; the model definitions live in home-manager
+# (nixos/modules/user/development/default.nix). The script itself is the
+# source of truth and lives here in the dotfiles; the nix module
+# (nixos/modules/user/development/hai.nix) reads this file and installs it,
+# so a new machine gets it straight from the flake.
+#
+# Usage:
+#   hai qwen4    switch to Basalt / Qwen4-35B-A3B
+#   hai ninfer   switch to NInfer / Qwen3.8-27B
+#   hai status   show the current pi default and engine health
+#
+# Environment overrides:
+#   HAI_STACK_DIR  localai stack dir    (default $HOME/dotfiles/docker/localai)
+#   HAI_SETTINGS   pi settings.json     (default $HOME/.pi/agent/settings.json)
+
+set -euo pipefail
+
+STACK_DIR="${HAI_STACK_DIR:-$HOME/dotfiles/docker/localai}"
+SETTINGS="${HAI_SETTINGS:-$HOME/.pi/agent/settings.json}"
+
+usage() {
+  echo "usage: hai [qwen4|ninfer|status]"
+  echo "  qwen4   Qwen4-35B-A3B on Basalt     (port 3423, provider basalt)"
+  echo "  ninfer  Qwen3.8-27B on NInfer       (port 3422, provider ninfer)"
+  echo "  status  show current selection + health"
+}
+
+# Point pi's settings.json defaultProvider/defaultModel at a provider/model.
+set_default() {
+  local provider=$1 model=$2
+  python3 - "$SETTINGS" "$provider" "$model" <<'PY'
+import json, sys
+path, provider, model = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(path) as f:
+    data = json.load(f)
+data["defaultProvider"], data["defaultModel"] = provider, model
+with open(path, "w") as f:
+    json.dump(data, f, indent=2)
+print(f"settings.json -> {provider}/{model}")
+PY
+}
+
+# Report whether an engine's /health endpoint answers.
+health() {
+  local port=$1 name=$2
+  if curl -s -m 5 "localhost:$port/health" > /dev/null; then
+    echo "  $name ($port): up"
+  else
+    echo "  $name ($port): NOT REACHABLE"
+  fi
+}
+
+# Stop a compose service, then kill any engine process that survived SIGTERM
+# still holding GPU memory. Both ninfer-serve and basalt trap signals
+# ("Ctrl+C again to force"), so `docker compose stop` alone can leave an
+# orphan eating ~30 GB of VRAM and block the next engine from starting.
+stop_engine() {
+  local svc=$1
+  cd "$STACK_DIR"
+  docker compose stop "$svc" >/dev/null 2>&1 || true
+  sleep 2
+  if nvidia-smi --query-compute-apps=pid,process_name --format=csv,noheader 2>/dev/null \
+      | grep -qE 'ninfer-serve|basalt'; then
+    echo "orphan engine holding VRAM in stopped '$svc' — removing container" >&2
+    docker rm -f "$svc" >/dev/null 2>&1 || true
+  fi
+}
+
+case "${1:-}" in
+  qwen4|basalt)
+    stop_engine hai-ninfer
+    sleep 2
+    docker compose --profile basalt up -d basalt
+    set_default basalt qwen4-35b-a3b
+    echo "switched to Basalt/Qwen4 (new sessions)."
+    ;;
+  ninfer|qwen38)
+    stop_engine hai-basalt
+    sleep 2
+    docker compose --profile ninfer up -d ninfer
+    set_default ninfer qwen3.8-27b-ninfer
+    echo "switched to NInfer/Qwen3.8 (new sessions)."
+    ;;
+  status)
+    python3 - "$SETTINGS" <<'PY'
+import json, sys
+with open(sys.argv[1]) as f:
+    data = json.load(f)
+print("pi default:", data.get("defaultProvider", "?") + "/" + data.get("defaultModel", "?"))
+PY
+    health 3423 hai-basalt
+    health 3422 hai-ninfer
+    health 3420 hai-llamacpp
+    ;;
+  *)
+    usage
+    exit 1
+    ;;
+esac

@@ -8,10 +8,31 @@ LOCALAI_MODEL=Qwen3.8-27B-UD-Q4_K_XL.gguf
 llama.cpp flags that must be in `docker-compose.yaml`:
 ```
 --ctx-size 131072 --jinja
---chat-template-file /templates/qwen3.8-agent.jinja   # volume: ./templates:/templates:ro
---temp 0.6 --top-p 0.95 --top-k 20 --min-p 0.0
+--chat-template-file /templates/qwen3.8-v22.5.jinja   # volume: ./templates:/templates:ro
+--reasoning-format deepseek                            # <think> -> reasoning_content (agent harnesses)
+--temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0   # 3.8 thinking-mode defaults
 --spec-type draft-mtp --spec-draft-n-max 3
 ```
+
+Chat template: `templates/qwen3.8-v22.5.jinja` is froggeric's fixed Qwen template v22.5
+(https://huggingface.co/froggeric/Qwen-Fixed-Chat-Templates), used by **both** engines
+(llama.cpp `--chat-template-file`, ninfer `--chat-template`). It replaces the official
+Qwen3.8 template and the earlier local patch `qwen3.8-agent.jinja` (kept as
+`qwen3.8-agent.jinja.bak`). What it adds over the official template:
+- default `reasoning_effort` = `medium` (zero injected tokens); `high|max|ultracode|extreme`
+  -> `xhigh`, `minimal` -> `low`, `none|off` -> thinking off
+- `enable_thinking: false` fast mode (official 3.8 template crashed on it)
+- JSON-string tool arguments in history render instead of raising
+- mid-conversation `system`/`developer` messages render as system turns
+  (official template raised "System message must be at the beginning")
+- reasoning extracted from `reasoning_content`, `thinking`, `reasoning`, or in-content
+  `<think>` tags; past thoughts preserved by default (`preserve_thinking: true`)
+- two-tier tool-error escalation warnings, payload truncation kwargs
+  (`max_tool_arg_chars`, `max_tool_response_chars`), inline `<|think_*|>` steering tags
+- minijinja/minja safe (no Python-only filters)
+Render smoke test: `templates/test_v22.5_render.py` (needs jinja2: `uv run --with jinja2`).
+When swapping template versions: back up the old file, update both compose commands,
+recreate both services, and re-run the render test.
 ```
 docker pull ghcr.io/ggml-org/llama.cpp:server-cuda   # images before ~Sep 2026 can't load qwen35
 cd ~/dotfiles/docker/localai && docker compose up -d llamacpp
@@ -108,12 +129,22 @@ Measured on the 5090 (ninfer perf docs, MTP3, FP8 KV): prefill ~12.8k tok/s at a
 (llama.cpp Q4_K_XL: ~3.3k); saturated decode 148 tok/s (C=1), 291 (C=2), 522 (C=4), 922 (C=8).
 A 240k context fits after weights (252,928 max on the 5090).
 
-### 1. Build the image (one-time, compiles from source)
+### 1. Build the image (one-time per update, compiles from source)
 ```
 git clone --depth 1 https://github.com/Neroued/ninfer.git /tmp/ninfer-src
-docker build --tag ninfer:local /tmp/ninfer-src   # long C++/CUDA compile
+docker tag ninfer:local ninfer:local-<old-date>   # rollback tag
+docker build --tag ninfer:local /tmp/ninfer-src   # long C++/CUDA compile (~15 min)
 rm -rf /tmp/ninfer-src
+docker compose up -d ninfer                       # recreate with new image
 ```
+No public image exists (Docker Hub / GHCR checked 2026-12-08: not published).
+Flag renames in the 2026-12 update: `--kv-capacity` (tokens) -> `--context-capacity`
+(bytes|auto), `--host-context-mib` -> `--host-cache-capacity` (bytes|default),
+`--lm-head-draft` -> `--proposal-head optimized`. Compose now follows upstream
+`examples/configs/rtx5090-qwen3_8-27b-nvfp4.toml`: `--context-capacity auto`,
+`--memory-headroom 256MiB`, `--prefill-chunk 1024`, default host budget
+(9.15 GiB pinned = 8 GiB + 8 native StateImages). Rollback: retag
+`ninfer:local-20261011` back to `ninfer:local` and restore the old compose command.
 
 ### 2. Download the model (~22.1 GiB)
 ```
@@ -148,13 +179,15 @@ docker compose up -d llamacpp
 
 ### Limits
 - One GPU, one resident model, 1-8 execution lanes fixed at startup (`--max-concurrency`).
-- The KV pool is fixed at startup (`--kv-capacity`); under pressure requests are paused and resumed.
+- Device KV/State capacity is planned at startup (`--context-capacity auto`); under
+  pressure requests are paused and resumed (host backing: `--host-cache-capacity`).
 - `--spec mtp --draft-tokens 1..5`, or `--spec dflash2 --draft-tokens 1..15` (the artifact
   includes DFlash2 companion weights; 7 is the recommended setting).
 - `--vision` enables image/video input (off by default to save VRAM); the compose
-  profile enables it with `--media-live-mib 2048`.
-- `--host-context-mib` sizes the pinned host budget for KV/state spill (compose
-  profile: 16384 MiB), which is what lets the 240k KV pool fit alongside the weights.
+  profile enables it with `--media-live-capacity 2GiB`.
+- `--host-cache-capacity` sizes the pinned host budget for KV/state spill (default on
+  the 5090: 8 GiB + 8 native StateImages ≈ 9.15 GiB pinned), which lets the 240k
+  context fit alongside the weights.
 - Model-aware sampling defaults (Qwen3.8 thinking: temp 1.0, top-p 0.95, top-k 20);
   `--preserve-thinking` keeps closed-turn reasoning across multi-turn agent sessions.
 - `GET /metrics` (Prometheus) and `GET /v1/models` on the same port.

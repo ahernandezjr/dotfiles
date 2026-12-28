@@ -1,0 +1,107 @@
+# Local LLM agent findings (pi / codex / llama.cpp)
+
+Date: 2026-10-01. Hardware: RTX 5090 (32 GB), 60 GB RAM.
+
+## Root causes found
+
+### 1. Wrong model was being served (biggest issue)
+- `docker/localai/.env` had `LOCALAI_MODEL=Meta-Llama-3.1-8B-Instruct-Q8_0.gguf`.
+- `.env` overrides the compose default, so llama.cpp loaded **Llama 3.1 8B**, published under the alias `qwen3.8-27b`.
+- Llama 3.1 8B can't reason before answering and is a weak tool-caller. That explains the "doesn't think" behavior
+  and much of the junk in pi-hermes-memory (e.g. repeated `responseId 'mug634ab7nwwv5'` entries).
+- Fix: `.env` now says `LOCALAI_MODEL=Qwen3.8-27B-UD-Q4_K_XL.gguf`.
+
+### 2. llama.cpp image too old for the model
+- The cached `ghcr.io/ggml-org/llama.cpp:server-cuda` image was from 2026-03-11.
+- Qwen3.8 (arch `qwen35`, hybrid SSM + attention) failed to load: `missing tensor 'blk.64.ssm_conv1d.weight'`.
+- Fix: `docker pull ghcr.io/ggml-org/llama.cpp:server-cuda` (got the 2026-10-01 build).
+
+### 3. Chat template throws on common agent-harness requests
+The Qwen3.8 template (from the GGUF) calls `raise_exception` in two places that agent clients hit:
+- **Mid-conversation `system`/`developer` messages** → `System message must be at the beginning.`
+  Codex inserts developer messages mid-conversation, and some pi extensions inject them too. This is the
+  most likely cause of "tool errors on a single request" in Codex (not yet confirmed with Codex itself).
+- **`reasoning_effort` other than `low|medium|high|xhigh`** → `Unexpected reasoning effort ...`
+  (e.g. `minimal`, `none`, `max`).
+- Fix: patched template `docker/localai/templates/qwen3.8-agent.jinja`, loaded with `--chat-template-file`:
+  - mid-conversation system/developer messages are rendered as a user turn wrapped in `<system-reminder>`
+  - `high|max` map to `xhigh`; `minimal|none|off` map to `low`
+
+### 4. pi was not sending thinking controls
+- The old `models.json` only had `{ id }`, so pi treated the model as non-reasoning, used a 128k default context,
+  sent no sampling params, and used the `developer` role.
+- Fix: `models.json` now sets `reasoning: true` and `thinkingFormat: "chat-template"` with
+  `chat_template_kwargs` (`enable_thinking`, `reasoning_effort`, `preserve_thinking`). It also sets a
+  `thinkingLevelMap` (pi `high` maps to template `xhigh`), `supportsDeveloperRole: false`, `contextWindow: 131072`,
+  `maxTokens: 32768`, and Qwen's sampling settings (temp 0.6, top_p 0.95, top_k 20, min_p 0).
+- Verified in a captured request: `chat_template_kwargs: {enable_thinking: true, reasoning_effort: "xhigh", preserve_thinking: true}`.
+
+### 5. pi permission extension blocks bash in `pi -p` (non-interactive)
+- `extensions/pi-permission-system/config.json` has `bash: {"*": "ask"}` and `external_directory: "ask"`.
+- In `-p` mode there is no UI to answer "ask", so it becomes a **deny**. Every bash call and every read outside the cwd fails with
+  `requires approval, but no interactive UI is available`.
+- In the baseline test, the model worked around this by pulling a directory listing from the GitHub API instead of running `ls`.
+- **Not changed yet.** This needs your decision (see SETUP.md, step 5).
+
+### 6. `pi -p` appeared to hang
+- When pi runs without a TTY and without stdin redirected, it can wait on stdin.
+- Fix: always run `pi -p ... </dev/null` in scripts, and wrap it in `timeout`.
+
+### 7. pi-hermes-memory is polluted
+- MEMORY.md and failures.md hold low-quality, repeated entries that Llama 8B wrote. The memory isn't injected into the prompt
+  by default (it's only searchable), but `memory_search` returns this noise. Backup is in `/tmp/pitest/backup/`.
+  Clean-up recommended.
+
+### 8. Codex: config failed to load
+- `~/.codex/config.toml` had `[tools] web_search = "disabled"`. In codex 0.154, `tools.web_search` must be a bool or table, so
+  every run failed with: `Error loading config.toml: data did not match any variant of untagged enum WebSearchToolConfigInput`.
+- `model_provider`/`model` were in `~/.codex/local.config.toml`, which codex does not read.
+- Fix: top-level `web_search = "disabled"`; `model_provider`/`model` moved into `config.toml`.
+
+### 9. Codex: apply_patch tool errors (the "tool errors on a single request")
+- Without a catalog entry, codex warns `Model metadata for qwen3.8-27b not found` and uses fallback metadata.
+- Codex's `apply_patch` is a **custom/freeform tool**. Its format is defined by a Lark grammar that OpenAI's servers enforce,
+  but llama.cpp ignores the grammar. The tool description only says "FREEFORM tool, do not wrap in JSON", so
+  Qwen guessed a unified diff and got:
+  `apply_patch verification failed: invalid patch: The first line of the patch must be '*** Begin Patch'`
+  `invalid hunk at line 2, '--- a/calc.py' is not a valid hunk header`
+- In codex 0.154, `apply_patch_tool_type` only accepts `freeform` (there's no `function` option).
+- Fix: `~/.codex/model-catalog.json` (generated by `docker/localai/codex/make-catalog.py`) adds a `qwen3.8-27b` entry
+  based on `gpt-5.4`, with 128k context, text-only input, no search tools, and an explicit apply_patch format section.
+- Gotcha: codex builds the prompt from `model_messages.instructions_template` when it exists, and only falls back to
+  `base_instructions`. The guide has to be appended to the template, or it never reaches the model.
+- Also disabled `multi_agent` and `goals`: subagents would compete for llama.cpp's single slot (`--parallel 1`).
+
+### Codex test results (after fixes)
+| Task | Result |
+|---|---|
+| count lines in a file | correct, 1 tool call |
+| fix bug in single file + verify | correct; before the guide: 2 apply_patch format errors, then success |
+| multi-file root-cause bugfix (pytest missing) | correct in 28s; ran the tests directly with python, 0 errors |
+| 3-file feature (new region, case-insensitive, discount + tests) | correct in 43s; 0 tool errors; 6/6 tests pass (verified independently) |
+| rename across files + docstring | correct; checked the failures were pre-existing using a clean HEAD copy, asked before fixing an unrelated bug |
+
+The only remaining error type is the codex sandbox rejecting `rm -rf` in `exec` mode (approval=never). That is
+intended, and the model recovers.
+
+## Observations
+- Qwen3.8 27B Q4_K_XL at 128k ctx with q8 KV: only every 4th layer holds a KV cache, so memory use is low. ~74 tok/s
+  without speculative decoding. MTP drafting (`--spec-type draft-mtp`) is now enabled. The model has an MTP head;
+  speed-up not yet measured.
+- With proper thinking enabled, Qwen 27B plans, retries, and verifies across many tool calls.
+- pi's default system prompt is minimal (role + tool list + AGENTS.md). It has no concrete work loop or task tracking,
+  and nothing stops the model from ending a turn early.
+
+## Status
+- [x] llama.cpp serving Qwen3.8 27B with the patched template + MTP
+- [x] pi models.json (temporary local file, needs moving into nix; see SETUP.md)
+- [x] settings.json defaults (provider/model/thinking/compaction/retry)
+- [ ] pi permission policy for `-p` mode (needs approval)
+- [ ] pi harness extension (work-loop prompt, todo tool, early-stop guard): designed, not yet written
+- [x] Codex hookup + CLI test (config fix, model catalog, apply_patch guide)
+- [ ] hermes memory cleanup
+
+## Debug tooling
+- `/tmp/pitest/proxy.py`: logging proxy, `localhost:3499` → `localhost:3420`. It writes each request/response to
+  `/tmp/pitest/proxy/NNNN-{req.json,resp.txt}`. Use it with
+  `codex exec -c 'model_providers.llamacpp.base_url="http://localhost:3499/v1"' ...`.
