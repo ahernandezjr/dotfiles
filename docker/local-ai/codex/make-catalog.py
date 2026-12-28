@@ -18,6 +18,7 @@ import copy
 import json
 import os
 import subprocess
+import sys
 
 OUT = os.path.expanduser("~/.codex/model-catalog.json")
 SLUG = "qwen3.8-27b"  # must match llama.cpp --alias
@@ -63,7 +64,10 @@ raw = subprocess.run(
 )
 if raw.returncode != 0:
     raw = subprocess.run(["codex", "debug", "models", "--bundled"], capture_output=True, text=True, timeout=60, check=True)
-cat = json.loads(raw.stdout)
+try:
+    cat = json.loads(raw.stdout)
+except json.JSONDecodeError as e:
+    sys.exit(f"codex debug models produced invalid JSON: {e}")
 cat["models"] = [m for m in cat["models"] if m["slug"] not in (SLUG, NINFER_SLUG, BASALT_SLUG)]
 
 q = copy.deepcopy(next(m for m in cat["models"] if m["slug"] == BASE))
@@ -142,6 +146,9 @@ b.update({
 })
 cat["models"].append(b)
 
-with open(OUT, "w") as f:
-    json.dump(cat, f, indent=1)
+try:
+    with open(OUT, "w") as f:
+        json.dump(cat, f, indent=1)
+except OSError as e:
+    sys.exit(f"cannot write {OUT}: {e}")
 print(f"wrote {OUT} ({len(cat['models'])} models)")

@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-"""Render test for qwen3.8-v22.5.jinja (Python jinja2 — syntax + behavior smoke test)."""
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["jinja2"]
+# ///
+"""Render test for qwen3.8-v22.5.jinja (Python jinja2 — syntax + behavior smoke test).
+
+Run with: uv run test_v22.5_render.py
+"""
 import os
 import sys
 
@@ -7,6 +14,7 @@ from jinja2 import Environment, StrictUndefined
 
 TPL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "qwen3.8-v22.5.jinja")
 
+# autoescape=False is intentional: this renders an LLM chat template, not HTML.
 env = Environment(undefined=StrictUndefined, autoescape=False)
 env.globals["raise_exception"] = lambda m: (_ for _ in ()).throw(Exception(m))
 
