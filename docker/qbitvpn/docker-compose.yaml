@@ -1,9 +1,16 @@
 name: qbitvpn
 
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   surfshark:
     image: docker.io/qmcgaw/gluetun:latest
     container_name: surfshark
+    logging: *default-logging
     cap_add:
       - NET_ADMIN
     devices:
@@ -19,12 +26,23 @@ services:
       - 8888:8888
       - 1080:1080
     restart: unless-stopped
+    healthcheck:
+      # Healthy once the firewall lets traffic through the tunnel
+      # (gluetun keeps the default route on eth0 and steers via iptables,
+      # so a route check never matches; ping is forced through tun0).
+      test: ["CMD-SHELL", "ping -c1 -W3 1.1.1.1 >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+      start_period: 30s
 
   qbittorrent:
     image: lscr.io/linuxserver/qbittorrent:latest
     container_name: qbittorrent
+    logging: *default-logging
     depends_on:
-      - surfshark
+      surfshark:
+        condition: service_healthy
     env_file: .env
     environment:
       - PUID=${PUID}
@@ -35,4 +53,6 @@ services:
       - ./config:/config
       - ${PATH_MEDIA}:/downloads
     network_mode: "service:surfshark"
-    restart: unless-stopped
+    # Never auto-restart: stays down once stopped, even across host reboots
+    # (surfshark keeps its unless-stopped policy and starts independently).
+    restart: "no"

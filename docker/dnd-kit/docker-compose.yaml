@@ -1,19 +1,26 @@
 ---
-# dnd-kit: Foundry VTT, STT, optional summarizer/image-api. Joins hai-network to use
-# hai-llamacpp (summarization) and hai-comfyui (image gen). Start localai first so
-# hai-network exists, or create it: docker network create hai-network
-# HOME is set by the NixOS docker module. For Foundry, create docker/dnd-kit/.env
-# (gitignored) with FOUNDRY_USERNAME, FOUNDRY_PASSWORD, FOUNDRY_ADMIN_KEY, or
+# dnd-kit: Foundry VTT, STT, optional summarizer/image-api. Own default
+# network (the old external hai-network dependency is gone with llamacpp/
+# comfyui). For Foundry, create docker/dnd-kit/.env (gitignored) with
+# FOUNDRY_USERNAME, FOUNDRY_PASSWORD, FOUNDRY_ADMIN_KEY, or
 # FOUNDRY_RELEASE_URL from foundryvtt.com (Node.js timed URL).
 
 name: dnd-kit
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
 
 services:
   foundry:
     image: felddy/foundryvtt:14
     container_name: dnd-kit-foundry
     hostname: foundry
-    restart: unless-stopped
+    logging: *default-logging
+    # Never auto-restart: stays down once stopped, even across host reboots.
+    restart: "no"
     # ports:
       # - "30000:30000"
     volumes:
@@ -24,16 +31,18 @@ services:
       - FOUNDRY_PROXY_PORT=443
       - FOUNDRY_PROXY_SSL=true
       - FOUNDRY_TELEMETRY=false
-    # Optional: use Docker secrets instead of env_file (see felddy/foundryvtt-docker README)
+    # Optional: use Docker secrets instead of env_file
+    # (see felddy/foundryvtt-docker README)
     # secrets:
     #   - source: foundry_config
     #     target: config.json
-  
-  
+
   tunnel:
     image: cloudflare/cloudflared:latest
     container_name: dnd-kit-tunnel
-    restart: unless-stopped
+    logging: *default-logging
+    # Never auto-restart: stays down once stopped, even across host reboots.
+    restart: "no"
     command: tunnel run
     environment:
       - TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_KEY}
@@ -41,8 +50,9 @@ services:
       - default
 
 
-  # Multi-speaker STT (Parakeet_Multitalk-style). No official image; replace with
-  # a build from docker/dnd-kit/Dockerfile or run on host and point UI here.
+  # Multi-speaker STT (Parakeet_Multitalk-style). No official image; replace
+  # with a build from docker/dnd-kit/Dockerfile or run it on the host and
+  # point the UI there.
   # stt:
     # image: alpine:3.19
     # container_name: dnd-kit-stt
@@ -66,8 +76,8 @@ services:
   #   # command: ...
   #   # ports: ...
 
-  # Optional image-api: accepts scene prompts, calls http://hai-comfyui:8188 (Z Turbo).
-  # Uncomment and implement when ready.
+  # Optional image-api: accepts scene prompts, calls http://hai-comfyui:8188
+  # (Z Turbo). Uncomment and implement when ready.
   # image-api:
   #   image: python:3.12-slim
   #   container_name: dnd-kit-image-api
@@ -83,6 +93,4 @@ services:
   #   ...
 
 networks:
-  default:
-    name: hai-network
-    external: true
+  default: {}

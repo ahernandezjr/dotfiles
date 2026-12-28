@@ -1,7 +1,7 @@
-# Local AI stack (llamacpp, vllm, open-webui, comfyui, n8n). Enable via userSettings.docker.containers.localai.enable.
+# Local AI stack (basalt, ninfer). Enable via userSettings.docker.containers.local-ai.enable.
 { config, lib, ... }:
 
 {
   imports = [ ./llamaswap.nix ];
-  config.userSettings.docker.containers.localai.enable = lib.mkDefault true;
+  config.userSettings.docker.containers.local-ai.enable = lib.mkDefault true;
 }

@@ -4,9 +4,16 @@
 #   ninfer (profile) -> Qwen3.8-27B     port 3422, pi provider "ninfer"
 # Switch with `hai qwen4` / `hai ninfer`. llamacpp and vllm were removed
 # (llamacpp deprecated 2026-12-28; vllm was a dead sleep-infinity stub).
-# Location: docker/localai/docker-compose.yaml (systemd: docker-compose-localai)
+# Location: docker/local-ai/docker-compose.yaml
+# (systemd unit: docker-compose-local-ai)
 
 name: local-ai
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
 
 services:
   # Basalt - C++ engine for Qwen4 (NVFP4 .basalt packs). The always-on engine:
@@ -22,6 +29,7 @@ services:
   basalt:
     image: basalt:local
     container_name: hai-basalt
+    logging: *default-logging
     restart: unless-stopped
     ports:
       - "3423:8080"
@@ -47,6 +55,7 @@ services:
   ninfer:
     image: ninfer:local
     container_name: hai-ninfer
+    logging: *default-logging
     restart: unless-stopped
     profiles:
       - ninfer
