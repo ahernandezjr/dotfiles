@@ -56,6 +56,7 @@ in
       wineWow64Packages.stable
       gamescope-wsi # Required for HDR to work
       steam-run
+      umu-launcher
       protontricks
       winetricks
       vulkan-tools
